@@ -14,7 +14,7 @@ const stepFollowIndicator = document.getElementById("step-follow-indicator");
 
 const CURRENT_LOCATION_LABEL = "Current Location";
 const HISTORY_KEY = "dumbphoneapps-directions-history";
-const HISTORY_LIMIT = 5;
+const HISTORY_LIMIT = 10;
 const SHOW_LOCATION_KEY = "dumbphoneapps-directions-show-location";
 const MIN_ARRIVAL_THRESHOLD_METERS = 40;
 const MAX_ARRIVAL_THRESHOLD_METERS = 150;
@@ -36,6 +36,10 @@ let stepByStepIndex = 0;
 let myLocationMarker = undefined;
 let locationWatchId = undefined;
 let followingLocation = false;
+let localHistory = loadHistory();
+let prefilledOrigin = "";
+let prefilledDestination = "";
+let scrollToRoutesAfterLoad = false;
 
 function showError(message) {
   errorDiv.innerText = message;
@@ -47,28 +51,69 @@ function clearError() {
   errorDiv.style.display = "none";
 }
 
+function historyId(origin, destination) {
+  return encodeURIComponent(origin + "\u0000" + destination);
+}
+
 function loadHistory() {
+  let history = [];
   try {
     const raw = localStorage.getItem(HISTORY_KEY);
-    return raw ? JSON.parse(raw) : [];
+    history = raw ? JSON.parse(raw) : [];
   } catch (e) {
     return [];
   }
+  if (!Array.isArray(history)) {
+    return [];
+  }
+  // entries saved before account sync only had origin/destination, in
+  // most-recent-first order; give them ids and descending times so the
+  // first sync uploads them in the same order
+  const now = Date.now();
+  return history.map((entry, i) => {
+    if (entry.id) {
+      return entry;
+    }
+    return {
+      id: historyId(entry.origin, entry.destination),
+      origin: entry.origin,
+      destination: entry.destination,
+      status: "Active",
+      updatedTime: now - i,
+    };
+  });
+}
+
+function saveLocalHistory() {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(localHistory));
+  } catch (e) {}
+}
+
+function activeHistory() {
+  return localHistory
+    .filter((entry) => entry.status !== "Deleted")
+    .sort((a, b) => b.updatedTime - a.updatedTime)
+    .slice(0, HISTORY_LIMIT);
 }
 
 function saveToHistory(origin, destination) {
-  let history = loadHistory();
-  history = history.filter((entry) => !(entry.origin === origin && entry.destination === destination));
-  history.unshift({ origin: origin, destination: destination });
-  history = history.slice(0, HISTORY_LIMIT);
-  try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
-  } catch (e) {}
+  const id = historyId(origin, destination);
+  localHistory = localHistory.filter((entry) => entry.id !== id);
+  localHistory.push({
+    id: id,
+    origin: origin,
+    destination: destination,
+    status: "Active",
+    updatedTime: Date.now(),
+  });
+  saveLocalHistory();
   renderHistory();
+  syncHistory();
 }
 
 function renderHistory() {
-  const history = loadHistory();
+  const history = activeHistory();
   historyDiv.innerHTML = "";
   history.forEach((entry) => {
     const row = document.createElement("div");
@@ -96,12 +141,14 @@ function renderHistory() {
 }
 
 function removeHistoryEntry(entry) {
-  let history = loadHistory();
-  history = history.filter((e) => !(e.origin === entry.origin && e.destination === entry.destination));
-  try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
-  } catch (e) {}
+  const existing = localHistory.find((e) => e.id === entry.id);
+  if (existing) {
+    existing.status = "Deleted";
+    existing.updatedTime = Date.now();
+  }
+  saveLocalHistory();
   renderHistory();
+  syncHistory();
 }
 
 function applyHistoryEntry(entry) {
@@ -109,16 +156,44 @@ function applyHistoryEntry(entry) {
   originLatLng = undefined;
   originInput.value = entry.origin;
   destinationInput.value = entry.destination;
+  scrollToRoutesAfterLoad = true;
   getDirections();
 }
 
 function prefillFromHistory() {
-  const history = loadHistory();
-  if (history.length === 0) {
+  // don't clobber anything the user typed while the sync was in flight
+  if (originInput.value !== prefilledOrigin || destinationInput.value !== prefilledDestination) {
     return;
   }
-  originInput.value = history[0].origin;
-  destinationInput.value = history[0].destination;
+  const history = activeHistory();
+  prefilledOrigin = history.length > 0 ? history[0].origin : "";
+  prefilledDestination = history.length > 0 ? history[0].destination : "";
+  originInput.value = prefilledOrigin;
+  destinationInput.value = prefilledDestination;
+}
+
+function syncHistory() {
+  let xmlHttp = new XMLHttpRequest();
+  xmlHttp.open("POST", API_DOMAIN + "/directions/sync", true);
+  xmlHttp.withCredentials = true;
+  xmlHttp.onload = handleSyncHistoryResponse;
+  xmlHttp.send(
+    JSON.stringify({
+      csrf: csrfToken,
+      routes: localHistory,
+    })
+  );
+}
+
+function handleSyncHistoryResponse(event) {
+  const result = defaultHandler(event);
+  if (!result || result.statusCode != 200) {
+    return;
+  }
+  localHistory = result.responseJson.routes;
+  saveLocalHistory();
+  renderHistory();
+  prefillFromHistory();
 }
 
 function getMapsApiKey() {
@@ -369,7 +444,15 @@ function swapSourceAndDestination(event) {
 function getDirections(event) {
   clearError();
 
+  // a direct button press (which passes an event) shouldn't scroll; recent
+  // route taps set the flag and call without an event, including the
+  // "Current Location" re-fetch that calls back in here
+  if (event) {
+    scrollToRoutesAfterLoad = false;
+  }
+
   if (!directionsService) {
+    scrollToRoutesAfterLoad = false;
     showError("Google Maps is still loading, please try again in a moment");
     return;
   }
@@ -418,6 +501,7 @@ function getDirections(event) {
 
 function handleDirectionsResult(result, status) {
   if (status != "OK") {
+    scrollToRoutesAfterLoad = false;
     hideLoader();
     showError("Could not find directions for that origin and destination");
     routesDiv.innerHTML = "";
@@ -478,6 +562,11 @@ function finalizeRoutes() {
   renderRouteOptions(0);
 
   stepByStepButton.style.display = "";
+
+  if (scrollToRoutesAfterLoad) {
+    scrollToRoutesAfterLoad = false;
+    routesDiv.scrollIntoView({ block: "start" });
+  }
 
   saveToHistory(lastOriginDisplay, lastDestination);
 }
@@ -646,3 +735,4 @@ function restoreShowLocationCheckbox() {
 prefillFromHistory();
 renderHistory();
 restoreShowLocationCheckbox();
+syncHistory();

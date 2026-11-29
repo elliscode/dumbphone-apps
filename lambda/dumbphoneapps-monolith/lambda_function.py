@@ -89,6 +89,7 @@ from dumbphoneapps.reminders import (
     delete_reminder_route,
     dispatch_reminder_event,
 )
+from dumbphoneapps.directions import directions_sync_route
 from dumbphoneapps.thermostat import (
     get_token_from_code_route,
     get_token_from_existing_refresh_token_route,
@@ -200,6 +201,8 @@ def route(event):
         return gather_uploaded_items_route(event)
     if path_equals(event=event, method="POST", path="/one-offs/bookmarks/sync"):
         return bookmarks_sync_route(event)
+    if path_equals(event=event, method="POST", path="/directions/sync"):
+        return directions_sync_route(event)
     if path_equals(event=event, method="POST", path="/set-discord-token"):
         return set_discord_token_route(event)
     if path_equals(event=event, method="POST", path="/get-discord-dm-channels"):
