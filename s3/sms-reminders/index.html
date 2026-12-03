@@ -87,9 +87,13 @@ function checkIfValid(event) {
 }
 
 function createReminder(event) {
+  // clear any previous result popup
+  status.parentElement.style.display = 'none';
+  status.innerText = '';
   if (!checkIfValid(event)) {
     return;
   }
+  let localDate = new Date(Date.parse(`${reminderDate.value}T${reminderTime.value}:00`));
   let submissionTime = (new Date(Date.parse(`${reminderDate.value}T${reminderTime.value}:00`))).toISOString().substring(0, 19);
   let submissionMessage = reminderText.value;
   // clear before sending
@@ -101,7 +105,7 @@ function createReminder(event) {
   let xmlHttp = new XMLHttpRequest();
   xmlHttp.open("POST", API_DOMAIN + "/scheduler/set", true);
   xmlHttp.withCredentials = true;
-  xmlHttp.onload = handleCreateReminder;
+  xmlHttp.onload = (e) => handleCreateReminder(e, localDate, submissionMessage);
   xmlHttp.send(
     JSON.stringify({
       csrf: csrfToken,
@@ -111,13 +115,17 @@ function createReminder(event) {
   );
 }
 
-function handleCreateReminder(event) {
+function handleCreateReminder(event, localDate, message) {
   let result = defaultHandler(event);
   status.parentElement.style.display = 'block';
   status.parentElement.classList.remove('error');
   status.parentElement.classList.remove('success');
   if (result.statusCode == 200) {
-    status.innerText = 'Successfully created a reminder';
+    let when = localDate.toLocaleString(undefined, {
+      weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+      hour: 'numeric', minute: '2-digit'
+    });
+    status.innerText = `Successfully created a reminder\nWhen: ${when}\nMessage: ${message}`;
     status.parentElement.classList.add('success');
   } else {
     status.innerText = 'Failed due to internal server error';
